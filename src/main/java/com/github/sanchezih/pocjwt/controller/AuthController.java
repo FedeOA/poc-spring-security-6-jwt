@@ -48,7 +48,7 @@ public class AuthController {
 	}
 
 	@PostMapping("/refresh")
-	public ResponseEntity<?> refresh(HttpServletRequest request) {
+	public ResponseEntity<?> refresh(HttpServletRequest request) throws RuntimeException{
 
 		final String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
 

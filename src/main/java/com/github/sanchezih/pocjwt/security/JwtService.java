@@ -148,7 +148,7 @@ public class JwtService {
 	 * @param token El token JWT del cual se extrae la fecha de expiracion.
 	 * @return La fecha de expiracion del token.
 	 */
-	private Date getExpiration(String token) {
+	public Date getExpiration(String token) {
 		return getClaim(token, Claims::getExpiration); // Se obtiene la fecha de expiracion del token
 	}
 

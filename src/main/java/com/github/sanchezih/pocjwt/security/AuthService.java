@@ -1,8 +1,10 @@
 package com.github.sanchezih.pocjwt.security;
 
+import com.github.sanchezih.pocjwt.entity.RefreshToken;
+import com.github.sanchezih.pocjwt.repository.RefreshTokenRepository;
+import jakarta.transaction.Transactional;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -15,6 +17,9 @@ import com.github.sanchezih.pocjwt.repository.UserRepository;
 
 import lombok.RequiredArgsConstructor;
 
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.Date;
 /**
  * Servicio que maneja el registro y login de usuarios, asi como la generacion
  * de tokens JWT para autenticacion.
@@ -24,6 +29,7 @@ import lombok.RequiredArgsConstructor;
 public class AuthService {
 
 	private final UserRepository userRepository;
+	private final RefreshTokenRepository refreshTokenRepository;
 	private final JwtService jwtService;
 	private final PasswordEncoder passwordEncoder;
 	private final AuthenticationManager authenticationManager;
@@ -68,20 +74,48 @@ public class AuthService {
 	 * @param request
 	 * @return
 	 */
+	@Transactional
 	public AuthResponse login(LoginRequest request) {
 		authenticationManager
 				.authenticate(new UsernamePasswordAuthenticationToken(request.getUsername(), request.getPassword()));
-		UserDetails user = userRepository.findByUsername(request.getUsername()).orElseThrow();
+		User user = userRepository.findByUsername(request.getUsername()).orElseThrow();
+
+		invalidatePreviousRefreshTokens(user);
 
 		String accessToken = jwtService.getToken(user);
 		String refreshToken = jwtService.getRefreshToken(user);
 
-		AuthResponse authResponse = AuthResponse.builder() //
-				.accessToken(accessToken) //
-				.refreshToken(refreshToken) //
-				.build();
+		persistRefreshToken(refreshToken, user);
 
-		return authResponse; // Se retorna la respuesta con el token JWT
+        return AuthResponse.builder()
+                .accessToken(accessToken)
+                .refreshToken(refreshToken)
+                .build();
+	}
+
+	private void invalidatePreviousRefreshTokens(User user) {
+			refreshTokenRepository.revokeAllByUser(user);
+	}
+
+	private void persistRefreshToken(String refreshToken, User user) {
+
+		// get expiration from claims
+		Date expiration = jwtService.getExpiration(refreshToken);
+
+		// convert to LocalDateTime
+		LocalDateTime localDateExpiration = expiration.toInstant()
+				.atZone(ZoneId.systemDefault())
+				.toLocalDateTime();
+
+		// persist state in db
+			RefreshToken toPersist = RefreshToken.builder()
+					.token(refreshToken)
+					.user(user)
+					.revoked(false)
+					.expiration(localDateExpiration)
+					.build();
+
+			refreshTokenRepository.save(toPersist);
 	}
 
 	/**
@@ -89,29 +123,33 @@ public class AuthService {
 	 * @param refreshToken
 	 * @return
 	 */
+
+	@Transactional
 	public AuthResponse refresh(String refreshToken) {
 
-		String username = jwtService.getUsernameFromToken(refreshToken);
 
-		UserDetails user = userRepository.findByUsername(username).orElseThrow();
+		// validamos que el token sea valido
+		RefreshToken savedToken = refreshTokenRepository
+				.findByTokenAndRevokedFalseAndExpirationAfter(refreshToken,LocalDateTime.now())
+    			.orElseThrow(() -> new RuntimeException("Token expirado o revocado"));
 
-		// Se valida que efectivamente sea refresh token
-		if (!"refresh".equals(jwtService.getTokenType(refreshToken))) {
-			throw new RuntimeException("Token no es refresh");
-		}
+		// invalidamos el refresh token antiguo
+		savedToken.setRevoked(true);
 
-		if (!jwtService.isTokenValid(refreshToken, user)) {
-			throw new RuntimeException("Refresh token invalido");
-		}
+		//obtenemos el usuario relacionado al token
+		User user = savedToken.getUser();
 
+		// generamos nuevos tokens
 		String newAccessToken = jwtService.getToken(user);
+		String newRefreshToken = jwtService.getRefreshToken(user);
 
-		AuthResponse authResponse = AuthResponse.builder() //
-				.accessToken(newAccessToken) //
-				.refreshToken(refreshToken) //
-				.build();
+		// persistimos el nuevo refresh token
+		persistRefreshToken(newRefreshToken,user);
 
-		return authResponse;
+        return AuthResponse.builder()
+                .accessToken(newAccessToken)
+                .refreshToken(newRefreshToken)
+                .build();
 	}
 
 }
